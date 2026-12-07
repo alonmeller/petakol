@@ -5,4 +5,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "Petakol"
-include ':app'
+include ':app', ':whisperlib', ':llamalib'

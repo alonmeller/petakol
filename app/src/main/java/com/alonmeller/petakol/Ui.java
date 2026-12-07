@@ -97,6 +97,12 @@ public class Ui {
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
+    public static String duration(long ms) {
+        long s = ms / 1000;
+        if (s >= 3600) return String.format("%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+        return String.format("%d:%02d", s / 60, s % 60);
+    }
+
     public static String date(Context c, long t) {
         Date d = new Date(t);
         return DateFormat.getMediumDateFormat(c).format(d) + "  " + DateFormat.getTimeFormat(c).format(d);

@@ -10,16 +10,42 @@ android {
         applicationId 'com.alonmeller.petakol'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '2.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    signingConfigs {
+        // A fixed key, so every new version installs as an update (notes are kept).
+        petakol {
+            storeFile file('petakol.jks')
+            storePassword 'petakol123'
+            keyAlias 'petakol'
+            keyPassword 'petakol123'
+        }
     }
 
     buildTypes {
-        release { minifyEnabled false }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.petakol
+        }
+        debug {
+            signingConfig signingConfigs.petakol
+        }
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    packagingOptions {
+        jniLibs { useLegacyPackaging true }
+    }
+}
+
+dependencies {
+    implementation project(':whisperlib')
+    implementation project(':llamalib')
 }

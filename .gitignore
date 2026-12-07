@@ -3,3 +3,6 @@ build/
 local.properties
 *.iml
 .idea/
+.cxx/
+whisperlib/src/main/cpp/whisper.cpp/
+llamalib/src/main/cpp/llama.cpp/

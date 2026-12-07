@@ -8,11 +8,20 @@ on:
 permissions:
   contents: write
 
+env:
+  WHISPER_TAG: v1.9.6
+  LLAMA_TAG: b13040
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fetch whisper.cpp and llama.cpp
+        run: |
+          git clone --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp whisperlib/src/main/cpp/whisper.cpp
+          git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp llamalib/src/main/cpp/llama.cpp
 
       - uses: actions/setup-java@v4
         with:
@@ -23,11 +32,11 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Petakol.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Petakol.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -37,8 +46,8 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: פתקול 1.0.${{ github.run_number }}
-          body: "להורדה בטלפון: לחצו על Petakol.apk למטה, פתחו את הקובץ ואשרו התקנה."
+          tag_name: v2.0.${{ github.run_number }}
+          name: פתקול 2.0.${{ github.run_number }}
+          body: "הכול על הטלפון: הקלטה עם מסך כבוי, תמלול וסיכום מקומיים. להורדה: Petakol.apk למטה."
           files: Petakol.apk
           make_latest: true
