@@ -6,7 +6,9 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -26,12 +28,18 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.UUID;
 import java.util.List;
 
 public class MainActivity extends Activity {
 
     private static final int REQ_PERMS = 1;
+    private static final int REQ_PICK = 2;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -57,6 +65,13 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         Ui.styleWindow(this);
         buildUi();
+        handleShare(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleShare(intent);
     }
 
     @Override
@@ -105,6 +120,12 @@ public class MainActivity extends Activity {
         recordButton.setTextSize(20);
         recordButton.setOnClickListener(v -> onRecordClicked());
         root.addView(recordButton, Ui.lpMargin(this, ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 76), 16));
+
+        Button upload = Ui.button(this, "📂  העלאת קובץ קול מהטלפון", Ui.CARD, Ui.INK);
+        upload.setTextSize(16);
+        upload.setBackground(Ui.outlined(this, Ui.CARD, Ui.LINE, 18));
+        upload.setOnClickListener(v -> pickFiles());
+        root.addView(upload, Ui.lpMargin(this, ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 54), 10));
 
         statusView = Ui.text(this, "", 14, Ui.MUTED, false);
         statusView.setGravity(Gravity.CENTER);
@@ -191,6 +212,7 @@ public class MainActivity extends Activity {
     static String statusText(NoteStore.Note n) {
         switch (n.status) {
             case NoteStore.ST_RECORDING: return "🎙 מקליט…";
+            case NoteStore.ST_IMPORTING: return "📥 מכין את הקובץ — " + n.progress + "%";
             case NoteStore.ST_PENDING: return "⏳ ממתין לעיבוד";
             case NoteStore.ST_TRANSCRIBING: return "✍️ מתמלל על הטלפון — " + n.progress + "%";
             case NoteStore.ST_SUMMARIZING: return "🧠 כותב את הפתק — " + n.progress + "%";
@@ -274,6 +296,108 @@ public class MainActivity extends Activity {
                 .setNegativeButton("לא עכשיו", (d, w) -> onRecordClicked())
                 .show();
         return true;
+    }
+
+    // ---------------------------------------------------------------- upload
+
+    private void pickFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/*", "application/ogg"});
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(i, REQ_PICK);
+        } catch (Exception e) {
+            Toast.makeText(this, "לא נמצא בוחר קבצים", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK || resultCode != RESULT_OK || data == null) return;
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        importUris(uris);
+    }
+
+    /** Files shared into the app, e.g. a WhatsApp voice message → Share → פתקול. */
+    @SuppressWarnings("deprecation")
+    private void handleShare(Intent intent) {
+        if (intent == null) return;
+        List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) uris.add(u);
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+            ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) uris.addAll(list);
+        }
+        if (uris.isEmpty()) return;
+        intent.setAction(null); // don't import again on rotation
+        importUris(uris);
+    }
+
+    private void importUris(List<Uri> uris) {
+        if (uris.isEmpty()) return;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
+        }
+        Toast.makeText(this, uris.size() == 1 ? "מעלה את הקובץ…" : "מעלה " + uris.size() + " קבצים…", Toast.LENGTH_SHORT).show();
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            int ok = 0;
+            String error = null;
+            for (Uri u : uris) {
+                NoteStore.Note n = new NoteStore.Note();
+                n.id = UUID.randomUUID().toString();
+                n.created = System.currentTimeMillis();
+                n.title = displayName(u);
+                File dst = NoteStore.importFile(app, n.id);
+                try (InputStream in = getContentResolver().openInputStream(u);
+                     OutputStream out = new FileOutputStream(dst)) {
+                    if (in == null) throw new Exception("אין גישה לקובץ");
+                    byte[] buf = new byte[256 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                    n.status = NoteStore.ST_IMPORTING;
+                    n.progress = 0;
+                    NoteStore.save(app, n);
+                    ok++;
+                } catch (Exception e) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dst.delete();
+                    error = e.getMessage();
+                }
+            }
+            final int count = ok;
+            final String err = error;
+            runOnUiThread(() -> {
+                if (count > 0) WorkService.start(this, WorkService.ACTION_PROCESS);
+                if (err != null) Toast.makeText(this, "חלק מהקבצים לא נטענו: " + err, Toast.LENGTH_LONG).show();
+                lastListSignature = "";
+                refreshList();
+            });
+        }).start();
+    }
+
+    private String displayName(Uri u) {
+        String name = null;
+        try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (Exception ignored) {
+        }
+        if (name == null) name = u.getLastPathSegment();
+        if (name == null || name.isEmpty()) return "קובץ שהועלה";
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) name = name.substring(0, dot);
+        return name;
     }
 
     // ---------------------------------------------------------------- list

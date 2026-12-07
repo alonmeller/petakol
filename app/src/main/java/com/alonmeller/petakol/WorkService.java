@@ -121,7 +121,8 @@ public class WorkService extends Service {
             NoteStore.Note n = processingId != null ? NoteStore.get(this, processingId) : null;
             String text = "מכין…";
             if (n != null) {
-                if (NoteStore.ST_TRANSCRIBING.equals(n.status)) text = "מתמלל על הטלפון — " + n.progress + "%";
+                if (NoteStore.ST_IMPORTING.equals(n.status)) text = "מכין את הקובץ — " + n.progress + "%";
+                else if (NoteStore.ST_TRANSCRIBING.equals(n.status)) text = "מתמלל על הטלפון — " + n.progress + "%";
                 else if (NoteStore.ST_SUMMARIZING.equals(n.status)) text = "כותב את הפתק — " + n.progress + "%";
             }
             b.setContentTitle("פתקול מעבד הקלטה").setContentText(text);
@@ -230,7 +231,7 @@ public class WorkService extends Service {
         note.durationMs = bytes / 2 * 1000 / rate;
         note.status = NoteStore.ST_PENDING;
         note.progress = 0;
-        note.title = "הקלטה ממתינה לעיבוד";
+        note.title = "הקלטה";
         NoteStore.save(this, note);
         recording = false;
         recordingId = null;
@@ -253,8 +254,23 @@ public class WorkService extends Service {
             while (true) {
                 NoteStore.Note next = nextJob();
                 if (next == null) break;
+                if (NoteStore.ST_IMPORTING.equals(next.status)) {
+                    processingId = next.id;
+                    try {
+                        importAudio(next);
+                    } catch (InterruptedException stopped) {
+                        // deleted mid-way
+                    } catch (Throwable t) {
+                        if (!NoteStore.isDeleted(next.id)) {
+                            next.status = NoteStore.ST_ERROR;
+                            next.error = "לא הצלחתי לקרוא את הקובץ: " + (t.getMessage() != null ? t.getMessage() : t.toString());
+                            NoteStore.save(this, next);
+                        }
+                    }
+                    processingId = null;
+                    continue;
+                }
                 if (!Models.allReady(this)) {
-                    next.title = "ממתין להורדת המודלים";
                     NoteStore.save(this, next);
                     notifyDone(next, "כדי לתמלל, הורידו את המודלים במסך ההגדרות");
                     break;
@@ -281,9 +297,12 @@ public class WorkService extends Service {
         }
     }
 
-    /** Oldest note that still needs work (not the one being recorded right now). */
+    /** Next note that still needs work: uploads to convert first, then the oldest waiting note. */
     private NoteStore.Note nextJob() {
         List<NoteStore.Note> all = NoteStore.all(this);
+        for (int i = all.size() - 1; i >= 0; i--) {
+            if (NoteStore.ST_IMPORTING.equals(all.get(i).status)) return all.get(i);
+        }
         for (int i = all.size() - 1; i >= 0; i--) {
             NoteStore.Note n = all.get(i);
             if (n.id.equals(recordingId)) continue;
@@ -293,10 +312,31 @@ public class WorkService extends Service {
         return null;
     }
 
+    /** Converts an uploaded file into the app's audio format (no models needed). */
+    private void importAudio(NoteStore.Note note) throws Exception {
+        File src = NoteStore.importFile(this, note.id);
+        if (!src.exists()) throw new Exception("הקובץ שהועלה לא נמצא");
+        File dst = NoteStore.audioFile(this, note.id);
+        updateNotification();
+        long dur = AudioImporter.convert(src, dst, pct -> {
+            if (NoteStore.isDeleted(note.id)) return false;
+            if (pct != note.progress) {
+                note.progress = pct;
+                if (pct % 5 == 0) { NoteStore.save(this, note); updateNotification(); }
+            }
+            return true;
+        });
+        //noinspection ResultOfMethodCallIgnored
+        src.delete();
+        note.durationMs = dur;
+        note.status = NoteStore.ST_PENDING;
+        note.progress = 0;
+        NoteStore.save(this, note);
+    }
+
     private void process(NoteStore.Note note) throws Exception {
         if (!NoteStore.ST_SUMMARIZING.equals(note.status)) {
             note.status = NoteStore.ST_TRANSCRIBING;
-            note.title = "מתמלל…";
             NoteStore.save(this, note);
             updateNotification();
             boolean done = Transcriber.run(this, note, n -> {
@@ -306,7 +346,6 @@ public class WorkService extends Service {
             if (!done) throw new InterruptedException();
             note.status = NoteStore.ST_SUMMARIZING;
             note.progress = 0;
-            note.title = "כותב את הפתק…";
             NoteStore.save(this, note);
         }
         updateNotification();
@@ -336,12 +375,13 @@ public class WorkService extends Service {
                 File f = NoteStore.audioFile(c, n.id);
                 n.durationMs = f.length() / 2 * 1000 / Transcriber.RATE;
                 n.status = NoteStore.ST_PENDING;
-                n.title = "הקלטה ממתינה לעיבוד";
+                n.title = "הקלטה";
                 NoteStore.save(c, n);
             }
-            if (NoteStore.ST_PENDING.equals(n.status) || NoteStore.ST_TRANSCRIBING.equals(n.status)
-                    || NoteStore.ST_SUMMARIZING.equals(n.status)) work = true;
+            if (NoteStore.ST_IMPORTING.equals(n.status)) work = true;
+            if ((NoteStore.ST_PENDING.equals(n.status) || NoteStore.ST_TRANSCRIBING.equals(n.status)
+                    || NoteStore.ST_SUMMARIZING.equals(n.status)) && Models.allReady(c)) work = true;
         }
-        if (work && !processing && !recording && Models.allReady(c)) start(c, ACTION_PROCESS);
+        if (work && !processing && !recording) start(c, ACTION_PROCESS);
     }
 }

@@ -18,6 +18,7 @@ import java.util.UUID;
 public class NoteStore {
 
     public static final String ST_RECORDING = "recording";
+    public static final String ST_IMPORTING = "importing";      // uploaded file being converted
     public static final String ST_PENDING = "pending";          // waiting to be transcribed
     public static final String ST_TRANSCRIBING = "transcribing";
     public static final String ST_SUMMARIZING = "summarizing";
@@ -70,7 +71,7 @@ public class NoteStore {
         }
 
         public boolean isBusy() {
-            return ST_RECORDING.equals(status) || ST_PENDING.equals(status)
+            return ST_RECORDING.equals(status) || ST_IMPORTING.equals(status) || ST_PENDING.equals(status)
                     || ST_TRANSCRIBING.equals(status) || ST_SUMMARIZING.equals(status);
         }
     }
@@ -85,6 +86,14 @@ public class NoteStore {
     /** Raw 16 kHz mono 16-bit PCM — crash-safe: whatever was written is usable. */
     public static File audioFile(Context c, String id) {
         return new File(audioDir(c), id + ".pcm");
+    }
+
+    /** A copy of an uploaded file, kept until it has been converted. */
+    public static File importFile(Context c, String id) {
+        File d = new File(c.getFilesDir(), "import");
+        //noinspection ResultOfMethodCallIgnored
+        d.mkdirs();
+        return new File(d, id + ".src");
     }
 
     private static File file(Context c) {
@@ -180,5 +189,7 @@ public class NoteStore {
         writeAll(c, list);
         //noinspection ResultOfMethodCallIgnored
         audioFile(c, id).delete();
+        //noinspection ResultOfMethodCallIgnored
+        importFile(c, id).delete();
     }
 }
